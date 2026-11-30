@@ -237,7 +237,7 @@ class ProcessService : Service() {
             if (!stopped) Notif.done(ctx, p)
             return
         }
-        p.articles = merged
+        p.articles = cleanArticles(merged, prefs.ignoreCover)
         p.progress = p.total
         buildHeadlines(p, prefs)
         p.status = Paper.STATUS_READY
@@ -309,6 +309,10 @@ class ProcessService : Service() {
         val p = Repo.load(this, pid) ?: return
         if (p.articles.isEmpty()) return
         val prev = p.status
+        if (p.id != Repo.SHARED_ID) {
+            // Aplica também a jornais já preparados (capa, destaques, repetidas).
+            p.articles = cleanArticles(p.articles, Prefs(this).ignoreCover)
+        }
         p.status = Paper.STATUS_PROCESSING
         buildHeadlines(p, Prefs(this))
         p.status = if (prev == Paper.STATUS_ERROR) Paper.STATUS_ERROR else Paper.STATUS_READY

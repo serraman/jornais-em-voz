@@ -118,6 +118,7 @@ object Repo {
                 )
             )
         }
+        p.articles = cleanArticles(p.articles, Prefs(ctx).ignoreCover)
         require(p.articles.isNotEmpty()) { "O ficheiro não tem notícias" }
         p.total = o.optInt("total_paginas")
         p.pagesRead = o.optInt("paginas_lidas")
@@ -176,6 +177,50 @@ object Repo {
     }
 }
 
+private val TEASER = Regex("(?i)(\\bp(á|a)g(\\.|ina|inas|s)?\\s*\\d{1,3})|(\\bp\\.\\s*\\d{1,3}\\b)|(ver\\s+p(á|a)gina)|(continua\\s+na\\s+p)")
+
+/**
+ * Limpa a lista de notícias: tira a capa (página 1), os destaques que só remetem
+ * para outra página e as notícias repetidas (fica a versão com mais texto).
+ */
+fun cleanArticles(list: List<Article>, ignoreCover: Boolean): MutableList<Article> {
+    val kept = list.filter { a ->
+        val cover = ignoreCover && a.page == 1
+        val teaser = a.page > 0 && a.text.length < 700 && TEASER.containsMatchIn(a.text + " " + a.lead)
+        !cover && !teaser
+    }
+    fun norm(t: String) = t.lowercase().replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
+    val best = HashMap<String, Article>()
+    for (a in kept) {
+        val k = norm(a.title)
+        if (k.isEmpty()) continue
+        val cur = best[k]
+        if (cur == null || a.text.length > cur.text.length) best[k] = a
+    }
+    val unique = kept.filter { a -> val k = norm(a.title); k.isEmpty() || best[k] === a }
+
+    // Destaques com outro título: notícia curta cujas palavras já estão quase todas
+    // numa notícia maior (de outra página, ou repetida na mesma página).
+    val wordRe = Regex("[\\p{L}\\p{N}]+")
+    val ws = unique.map { a ->
+        wordRe.findAll((a.title + " " + a.lead + " " + a.text).lowercase()).map { it.value }.filter { it.length > 4 }.toSet()
+    }
+    val out = mutableListOf<Article>()
+    for ((i, a) in unique.withIndex()) {
+        val wi = ws[i]
+        var dup = false
+        if (a.text.length <= 900 && wi.size >= 8) {
+            for ((j, b) in unique.withIndex()) {
+                if (j == i || b.text.length <= a.text.length) continue
+                val r = wi.count { it in ws[j] }.toDouble() / wi.size
+                if (r >= (if (b.page == a.page) 0.9 else 0.55)) { dup = true; break }
+            }
+        }
+        if (!dup) out.add(a)
+    }
+    return out
+}
+
 /** Nome de secção normalizado para comparar ("ECONOMIA " e "Economia" são a mesma). */
 fun sectionKey(section: String): String = section.trim().lowercase().ifBlank { "(sem secção)" }
 
@@ -217,6 +262,11 @@ class Prefs(ctx: Context) {
         val ex = excludedSections
         return p.articles.indices.filter { sectionKey(p.articles[it].section) !in ex }
     }
+
+    /** Ignorar as notícias da capa (página 1), que se repetem no interior do jornal. */
+    var ignoreCover: Boolean
+        get() = sp.getBoolean("ignoreCover", true)
+        set(v) = sp.edit().putBoolean("ignoreCover", v).apply()
 
     /** Motor de voz (pacote) escolhido; vazio = motor por omissão do telemóvel. */
     var ttsEngine: String

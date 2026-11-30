@@ -28,6 +28,7 @@ class SettingsActivity : Activity() {
     private lateinit var rate: EditText
     private lateinit var keep: EditText
     private lateinit var lead: CheckBox
+    private lateinit var cover: CheckBox
     private lateinit var voiceLabel: TextView
     private var previewTts: TextToSpeech? = null
 
@@ -86,6 +87,12 @@ class SettingsActivity : Activity() {
             isChecked = prefs.readLead
         }
         root.addView(lead)
+
+        cover = CheckBox(this).apply {
+            text = "Ignorar a capa do jornal (as notícias da capa repetem-se no interior)"
+            isChecked = prefs.ignoreCover
+        }
+        root.addView(cover)
 
         root.addView(label("Guardar jornais durante (dias)"))
         keep = EditText(this).apply {
@@ -216,12 +223,13 @@ class SettingsActivity : Activity() {
         val prefs = Prefs(this)
         val audioChanged = pause.text.toString().toIntOrNull() != prefs.pauseSeconds ||
             rate.text.toString().replace(',', '.').toFloatOrNull() != prefs.speechRate ||
-            lead.isChecked != prefs.readLead
+            lead.isChecked != prefs.readLead || cover.isChecked != prefs.ignoreCover
         prefs.apiKey = key.text.toString()
         prefs.model = model.text.toString()
         pause.text.toString().toIntOrNull()?.let { prefs.pauseSeconds = it }
         rate.text.toString().replace(',', '.').toFloatOrNull()?.let { prefs.speechRate = it }
         prefs.readLead = lead.isChecked
+        prefs.ignoreCover = cover.isChecked
         keep.text.toString().toIntOrNull()?.let { prefs.keepDays = it }
         if (audioChanged) {
             Repo.list(this).filter { it.isReady }.forEach { ProcessService.start(this, it.id, ProcessService.MODE_AUDIO) }

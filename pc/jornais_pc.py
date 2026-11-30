@@ -362,7 +362,53 @@ def merge_pages(raw_pages):
             }
             merged.append(art)
             pending = art if cont_next else None
-    return merged, paper_name, read
+    return clean_articles(merged), paper_name, read
+
+
+TEASER = re.compile(r"(\bp(á|a)g(\.|ina|inas|s)?\s*\d{1,3})|(\bp\.\s*\d{1,3}\b)|(ver\s+p(á|a)gina)|(continua\s+na\s+p)", re.I)
+
+
+def clean_articles(arts, ignore_cover=True):
+    """Tira a capa (página 1), os destaques que só remetem para outra página e as repetidas."""
+    kept = []
+    for a in arts:
+        if ignore_cover and a["page"] == 1:
+            continue
+        if len(a["text"]) < 700 and TEASER.search(a["text"] + " " + a["lead"]):
+            continue
+        kept.append(a)
+
+    def norm(t):
+        return re.sub(r"[^\w]+", " ", t.lower()).strip()
+
+    best = {}
+    for a in kept:
+        k = norm(a["title"])
+        if k and (k not in best or len(a["text"]) > len(best[k]["text"])):
+            best[k] = a
+    kept = [a for a in kept if not norm(a["title"]) or best[norm(a["title"])] is a]
+
+    # Destaques com outro título: notícia curta cujas palavras já estão quase todas
+    # numa notícia maior (de outra página, ou repetida na mesma página).
+    def words(a):
+        return {w for w in re.findall(r"\w+", (a["title"] + " " + a["lead"] + " " + a["text"]).lower()) if len(w) > 4}
+
+    ws = [words(a) for a in kept]
+    out = []
+    for i, a in enumerate(kept):
+        wi = ws[i]
+        dup = False
+        if len(a["text"]) <= 900 and len(wi) >= 8:
+            for j, b in enumerate(kept):
+                if j == i or len(b["text"]) <= len(a["text"]):
+                    continue
+                r = len(wi & ws[j]) / len(wi)
+                if r >= (0.9 if b["page"] == a["page"] else 0.55):
+                    dup = True
+                    break
+        if not dup:
+            out.append(a)
+    return out
 
 
 def safe_filename(s):
