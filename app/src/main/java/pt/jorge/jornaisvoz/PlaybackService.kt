@@ -115,6 +115,11 @@ class PlaybackService : MediaLibraryService() {
             parts.size == 3 && parts[0] == "h" -> Id('h', parts[1], parts[2].toIntOrNull() ?: return null, 0)
             parts.size == 4 && parts[0] == "a" ->
                 Id('a', parts[1], parts[2].toIntOrNull() ?: return null, parts[3].toIntOrNull() ?: 0)
+            // Secções (Android Auto): s = pasta da secção n, t = ouvir a secção n, x = título i dentro da secção n
+            parts.size == 3 && parts[0] == "s" -> Id('s', parts[1], 0, parts[2].toIntOrNull() ?: return null)
+            parts.size == 3 && parts[0] == "t" -> Id('t', parts[1], 0, parts[2].toIntOrNull() ?: return null)
+            parts.size == 4 && parts[0] == "x" ->
+                Id('x', parts[1], parts[3].toIntOrNull() ?: return null, parts[2].toIntOrNull() ?: return null)
             else -> null
         }
     }
@@ -200,6 +205,56 @@ class PlaybackService : MediaLibraryService() {
                     .setMediaType(MediaMetadata.MEDIA_TYPE_NEWS).build()
             ).build()
     }
+
+    /** Secções com títulos preparados, pela ordem em que aparecem no jornal: (nome, índices). */
+    private fun sections(p: Paper): List<Pair<String, List<Int>>> {
+        val map = LinkedHashMap<String, Pair<String, MutableList<Int>>>()
+        for (i in p.articles.indices) {
+            if (!Repo.headlineFile(this, p.id, i).exists()) continue
+            val sec = p.articles[i].section
+            val e = map.getOrPut(sectionKey(sec)) { sec.trim().ifBlank { "Outros" } to mutableListOf() }
+            e.second.add(i)
+        }
+        return map.values.map { it.first to it.second.toList() }
+    }
+
+    private fun folder(id: String, title: String, subtitle: String) = MediaItem.Builder()
+        .setMediaId(id)
+        .setMediaMetadata(
+            MediaMetadata.Builder().setTitle(title).setSubtitle(subtitle)
+                .setIsBrowsable(true).setIsPlayable(false)
+                .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_MIXED).build()
+        ).build()
+
+    private fun playAllItem(id: String, title: String, subtitle: String) = MediaItem.Builder()
+        .setMediaId(id)
+        .setMediaMetadata(
+            MediaMetadata.Builder().setTitle(title).setSubtitle(subtitle)
+                .setIsBrowsable(false).setIsPlayable(true)
+                .setMediaType(MediaMetadata.MEDIA_TYPE_PLAYLIST).build()
+        ).build()
+
+    /** Conteúdo de um jornal no Android Auto: "Todos os títulos" + uma pasta por secção. */
+    private fun paperChildren(p: Paper): List<MediaItem> {
+        if (p.id == Repo.SHARED_ID) return headlines(p)
+        val secs = sections(p)
+        val total = secs.sumOf { it.second.size }
+        val out = mutableListOf(playAllItem("p:${p.id}", "▶ Todos os títulos", "$total notícias"))
+        secs.forEachIndexed { n, (name, idx) ->
+            out.add(folder("s:${p.id}:$n", name, "${idx.size} notícias"))
+        }
+        return out
+    }
+
+    private fun sectionChildren(p: Paper, n: Int): List<MediaItem> {
+        val (name, idx) = sections(p).getOrNull(n) ?: return emptyList()
+        val out = mutableListOf(playAllItem("t:${p.id}:$n", "▶ Ouvir esta secção", "$name · ${idx.size} notícias"))
+        idx.forEach { i -> out.add(headlineItem(p, i).buildUpon().setMediaId("x:${p.id}:$n:$i").build()) }
+        return out
+    }
+
+    private fun sectionHeadlines(p: Paper, n: Int): List<MediaItem> =
+        sections(p).getOrNull(n)?.second?.map { headlineItem(p, it) } ?: emptyList()
 
     private fun headlines(p: Paper): List<MediaItem> =
         p.articles.indices
@@ -461,8 +516,13 @@ class PlaybackService : MediaLibraryService() {
                 Repo.list(ctx).filter { it.isReady }.map { paperItem(it) }
             } else {
                 val id = parseId(parentId)
-                if (id?.type == 'p') Repo.load(ctx, id.pid)?.let { headlines(it) } ?: emptyList()
-                else emptyList()
+                val p = id?.let { Repo.load(ctx, it.pid) }
+                when {
+                    id == null || p == null -> emptyList()
+                    id.type == 'p' -> paperChildren(p)
+                    id.type == 's' -> sectionChildren(p, id.k)
+                    else -> emptyList()
+                }
             }
             return Futures.immediateFuture(LibraryResult.ofItemList(items, params))
         }
@@ -480,6 +540,9 @@ class PlaybackService : MediaLibraryService() {
                 id == null || p == null -> null
                 id.type == 'p' -> paperItem(p)
                 id.type == 'h' && id.i < p.articles.size -> headlineItem(p, id.i)
+                id.type == 's' -> sections(p).getOrNull(id.k)?.let { folder(mediaId, it.first, "${it.second.size} notícias") }
+                id.type == 't' -> playAllItem(mediaId, "▶ Ouvir esta secção", "")
+                id.type == 'x' && id.i < p.articles.size -> headlineItem(p, id.i).buildUpon().setMediaId(mediaId).build()
                 else -> null
             }
             return Futures.immediateFuture(
@@ -504,8 +567,12 @@ class PlaybackService : MediaLibraryService() {
                     MediaSession.MediaItemsWithStartPosition(emptyList(), 0, 0)
                 )
             }
-            val list = headlines(p)
-            val start = if (id.type == 'h') list.indexOfFirst { it.mediaId == "h:${p.id}:${id.i}" }.coerceAtLeast(0) else 0
+            val list = when (id.type) {
+                't', 'x' -> sectionHeadlines(p, id.k)
+                else -> headlines(p)
+            }
+            val start = if (id.type == 'h' || id.type == 'x')
+                list.indexOfFirst { it.mediaId == "h:${p.id}:${id.i}" }.coerceAtLeast(0) else 0
             prefetched.clear()
             return Futures.immediateFuture(MediaSession.MediaItemsWithStartPosition(list, start, 0))
         }
