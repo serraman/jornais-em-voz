@@ -11,12 +11,17 @@ class NetworkTest {
         Resolver.log = { out.append("  ").append(it).append('\n') }
         val ids = mutableListOf<String>()
         for (show in listOf("3IM0lmZxpFAY7CwMuv9H4g", "2MAi0BvDc6GTFvKFPXnkCL")) {
-            try {
-                val html = Net.getText("https://open.spotify.com/show/$show")
-                Regex("/episode/([A-Za-z0-9]{22})").findAll(html).map { it.groupValues[1] }.distinct().take(2).forEach { ids += it }
-                out.append("show $show: ${ids.size} episódios encontrados\n")
-            } catch (e: Exception) {
-                out.append("show $show: ${e.message}\n")
+            for (u in listOf("https://open.spotify.com/show/$show", "https://open.spotify.com/embed/show/$show")) {
+                try {
+                    val html = Net.getText(u)
+                    val found = Regex("episode(?:/|:|%3A|\\u002F)([A-Za-z0-9]{22})").findAll(html).map { it.groupValues[1] }.distinct().take(2).toList()
+                    out.append("$u: ${html.length} chars, ${found.size} episódios; título: ${Regex("<title>(.*?)</title>").find(html)?.groupValues?.get(1)}\n")
+                    if (found.isEmpty()) out.append("  excerto: ${html.substring(html.length / 3).take(300).replace('\n', ' ')}\n")
+                    found.filter { it !in ids }.take(2 - ids.count { false }).forEach { ids += it }
+                    if (found.isNotEmpty()) break
+                } catch (e: Exception) {
+                    out.append("$u: ${e.message}\n")
+                }
             }
         }
         for (id in ids) {
