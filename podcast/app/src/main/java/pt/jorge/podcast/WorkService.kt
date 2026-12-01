@@ -250,6 +250,9 @@ class WorkService : Service() {
                 notifyDone("A transcrição falhou", msg.take(120))
             } finally {
                 if (body.isNotBlank()) publish()
+                // Apagar o áudio descarregado/gravado (só fica o texto).
+                File(cacheDir, "trabalho").deleteRecursively()
+                cacheDir.listFiles { x -> x.name.startsWith("entrada.") || x.name == "gravacao.ogg" }?.forEach { it.delete() }
                 releaseWake()
                 stopForegroundNow()
             }

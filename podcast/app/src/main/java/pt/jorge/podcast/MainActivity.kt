@@ -296,9 +296,40 @@ class MainActivity : Activity() {
             .setTitle("Transcrições anteriores")
             .setItems(names) { _, w ->
                 val f = files[w]
-                AppState.update { it.copy(transcript = f.readText(), title = "", status = "", error = false) }
+                AlertDialog.Builder(this)
+                    .setTitle(names[w])
+                    .setItems(arrayOf("Abrir", "Apagar")) { _, op ->
+                        if (op == 0) {
+                            AppState.update { it.copy(transcript = f.readText(), title = "", status = "", error = false) }
+                        } else {
+                            confirmDelete("Apagar esta transcrição?", listOf(f))
+                        }
+                    }
+                    .setNegativeButton("Voltar") { _, _ -> showHistory() }
+                    .show()
             }
+            .setNeutralButton("Apagar todas") { _, _ -> confirmDelete("Apagar as ${files.size} transcrições?", files) }
             .setNegativeButton("Fechar", null)
+            .show()
+    }
+
+    private fun confirmDelete(question: String, files: List<File>) {
+        AlertDialog.Builder(this)
+            .setMessage(question)
+            .setPositiveButton("Apagar") { _, _ ->
+                val shown = AppState.flow.value.transcript
+                var removedShown = false
+                for (f in files) {
+                    if (f.exists() && f.readText() == shown) removedShown = true
+                    f.delete()
+                }
+                if (removedShown && !AppState.flow.value.busy) {
+                    AppState.update { it.copy(transcript = "", title = "", status = "Apagado.", error = false) }
+                } else {
+                    Toast.makeText(this, "Apagado.", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("Cancelar", null)
             .show()
     }
 
