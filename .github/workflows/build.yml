@@ -3,7 +3,7 @@ name: Compilar APK
 on:
   push:
     branches: [ main ]
-    paths-ignore: [ 'pc/**', '.github/workflows/pc.yml', 'README.md' ]
+    paths-ignore: [ 'pc/**', '.github/workflows/pc.yml', 'README.md', 'podcast/**', '.github/workflows/podcast.yml' ]
   workflow_dispatch:
 
 permissions:
