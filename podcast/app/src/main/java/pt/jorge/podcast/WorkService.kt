@@ -32,6 +32,8 @@ class WorkService : Service() {
     private var job: Job? = null
     private var timerJob: Job? = null
     @Volatile private var cancelFlag = false
+    @Volatile private var gemini: Gemini? = null
+    @Volatile private var token = 0
     private var recorder: MediaRecorder? = null
     private var recFile: File? = null
     private var recStart = 0L
@@ -45,8 +47,8 @@ class WorkService : Service() {
             ACTION_REC_STOP -> stopRecording()
             ACTION_CANCEL -> cancelAll()
             ACTION_LINK, ACTION_FILE -> {
-                if (job?.isActive == true) return START_NOT_STICKY
                 goForeground(ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC, "A preparar…")
+                if (job?.isActive == true) return START_NOT_STICKY
                 val arg = intent.getStringExtra(EXTRA_ARG) ?: return START_NOT_STICKY
                 val from = intent.getDoubleExtra(EXTRA_FROM, -1.0).takeIf { it >= 0 }
                 val to = intent.getDoubleExtra(EXTRA_TO, -1.0).takeIf { it > 0 }
@@ -124,20 +126,37 @@ class WorkService : Service() {
 
     private fun runJob(isLink: Boolean, arg: String, givenTitle: String, from: Double?, to: Double?) {
         cancelFlag = false
+        val myToken = ++token
         AppState.update { UiState(busy = true, status = "A começar…") }
         job = scope.launch {
             acquireWake()
+            var lastText = "A começar…"
+            var lastTime = System.currentTimeMillis()
+            // Mostra há quanto tempo está à espera, para se ver que a app não parou.
+            val ticker = launch {
+                while (isActive) {
+                    delay(5000)
+                    val secs = (System.currentTimeMillis() - lastTime) / 1000
+                    if (secs >= 15 && token == myToken && !cancelFlag) {
+                        val t = "$lastText\n(à espera há ${if (secs >= 60) "${secs / 60} min ${secs % 60} s" else "$secs s"})"
+                        AppState.update { it.copy(status = t) }
+                    }
+                }
+            }
             var saved: File? = null
             var header = ""
             val body = StringBuilder()
             var title = givenTitle
             fun status(s: String) {
+                if (token != myToken || cancelFlag) return
+                lastText = s
+                lastTime = System.currentTimeMillis()
                 AppState.update { it.copy(status = s) }
                 notifyProgress(s)
             }
             fun publish() {
                 val full = header + body.toString().trim()
-                AppState.update { it.copy(transcript = full, title = title) }
+                if (token == myToken) AppState.update { it.copy(transcript = full, title = title) }
                 if (body.isNotBlank()) saved = Store.save(this@WorkService, title, full, saved)
             }
             try {
@@ -182,6 +201,7 @@ class WorkService : Service() {
                 val g = Gemini(prefs.apiKey, prefs.model)
                 g.onStatus = { status(it) }
                 g.cancelled = { cancelFlag }
+                gemini = g
                 g.prepare()
 
                 // 3. Transcrever
@@ -238,10 +258,10 @@ class WorkService : Service() {
                 AppState.update { it.copy(busy = false, error = false, status = "Pronto. Toque em Copiar ou Partilhar.") }
                 notifyDone("Transcrição pronta", title)
             } catch (e: InterruptedException) {
-                AppState.update { it.copy(busy = false, status = "Cancelado." + if (body.isNotBlank()) " Ficou a parte já transcrita." else "") }
+                // O estado "Cancelado" já foi mostrado ao carregar no botão.
             } catch (e: kotlinx.coroutines.CancellationException) {
-                AppState.update { it.copy(busy = false, status = "Cancelado.") }
             } catch (e: Exception) {
+                if (cancelFlag || token != myToken) return@launch
                 val msg = when (e) {
                     is FatalError, is NotFoundError -> e.message
                     else -> "Erro: ${e.message ?: e.javaClass.simpleName}"
@@ -249,6 +269,8 @@ class WorkService : Service() {
                 AppState.update { it.copy(busy = false, error = true, status = msg) }
                 notifyDone("A transcrição falhou", msg.take(120))
             } finally {
+                ticker.cancel()
+                gemini = null
                 if (body.isNotBlank()) publish()
                 // Apagar o áudio descarregado/gravado (só fica o texto).
                 File(cacheDir, "trabalho").deleteRecursively()
@@ -261,6 +283,12 @@ class WorkService : Service() {
 
     private fun cancelAll() {
         cancelFlag = true
+        if (job?.isActive == true) {
+            gemini?.abort()
+            Net.abort()
+            val partial = AppState.flow.value.transcript.isNotBlank()
+            AppState.update { it.copy(busy = false, error = false, status = "Cancelado." + if (partial) " Ficou a parte já transcrita." else "") }
+        }
         if (recorder != null) {
             timerJob?.cancel()
             try { recorder?.stop() } catch (_: Exception) {}

@@ -19,6 +19,14 @@ class Gemini(private val apiKey: String, preferredModel: String) {
     var onStatus: (String) -> Unit = {}
     var cancelled: () -> Boolean = { false }
 
+    /** Ligação em curso, para poder ser cortada quando se cancela. */
+    @Volatile private var current: HttpURLConnection? = null
+
+    /** Corta já o pedido em curso (chamado de outra thread ao cancelar). */
+    fun abort() {
+        try { current?.disconnect() } catch (_: Exception) {}
+    }
+
     private val base = "https://generativelanguage.googleapis.com/v1beta"
     private val models = mutableListOf<String>()
     private var thinking = 0 // 0 = thinkingLevel, 1 = thinkingBudget, 2 = nada
@@ -97,6 +105,7 @@ class Gemini(private val apiKey: String, preferredModel: String) {
             start.disconnect()
         }
         val up = URL(uploadUrl).openConnection() as HttpURLConnection
+        current = up
         val json: JSONObject
         try {
             up.requestMethod = "POST"
@@ -275,7 +284,9 @@ Responde só com a transcrição.
         var busy = 0
         for (attempt in 0 until 10) {
             if (cancelled()) throw InterruptedException()
-            val conn = open("$base/models/$model:generateContent", "POST")
+            val useModel = if (busy >= 2 && busy % 2 == 0 && models.size > 1) models[1] else model
+            if (attempt > 0) onStatus("$label: tentativa ${attempt + 1} com $useModel, à espera do Gemini…")
+            val conn = open("$base/models/$useModel:generateContent", "POST")
             try {
                 conn.doOutput = true
                 conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
@@ -308,9 +319,11 @@ Responde só com a transcrição.
                     else -> throw FatalError(describeError(code, text))
                 }
             } catch (e: SocketTimeoutException) {
+                if (cancelled()) throw InterruptedException()
                 lastError = "o Gemini não respondeu a tempo"
                 onStatus("$label: o Gemini demorou demasiado, nova tentativa")
             } catch (e: IOException) {
+                if (cancelled()) throw InterruptedException()
                 lastError = e.message ?: "erro de rede"
                 onStatus("$label: erro de rede ($lastError), nova tentativa")
                 sleepChecked(5_000L * (attempt + 1))
@@ -347,6 +360,7 @@ Responde só com a transcrição.
         conn.connectTimeout = 30_000
         conn.readTimeout = 600_000
         conn.setRequestProperty("x-goog-api-key", apiKey)
+        current = conn
         return conn
     }
 

@@ -7,6 +7,13 @@ import java.net.URL
 
 /** Pedidos HTTP simples (sem dependências Android, para poder ser testado no PC). */
 object Net {
+    @Volatile private var current: HttpURLConnection? = null
+
+    /** Corta já a descarga em curso. */
+    fun abort() {
+        try { current?.disconnect() } catch (_: Exception) {}
+    }
+
     const val UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
         "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
@@ -20,6 +27,7 @@ object Net {
             conn.readTimeout = readTimeoutMs
             conn.setRequestProperty("User-Agent", UA)
             conn.setRequestProperty("Accept-Language", "$lang;q=0.9")
+            current = conn
             val code = conn.responseCode
             if (code in 300..399) {
                 val loc = conn.getHeaderField("Location")
@@ -89,6 +97,7 @@ object Net {
             } catch (e: HttpError) {
                 throw e
             } catch (e: IOException) {
+                if (cancelled()) throw InterruptedException()
                 lastError = e
                 Thread.sleep(3_000L * (attempt + 1))
             }
